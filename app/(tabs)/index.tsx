@@ -1,98 +1,172 @@
-import { Image } from 'expo-image';
-import { Platform, StyleSheet } from 'react-native';
+import * as Location from "expo-location";
 
-import { HelloWave } from '@/components/hello-wave';
-import ParallaxScrollView from '@/components/parallax-scroll-view';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Link } from 'expo-router';
+import { ActivityIndicator, Image, StyleSheet, Text, View } from "react-native";
+import MapView, { Marker, Region } from "react-native-maps";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+
+import radarIcon from "../../assets/icons/radar.png";
+
+interface LocationCoords {
+  latitude: number;
+  longitude: number;
+}
+
+interface Radar {
+  "Numero de radar": string;
+  "Type de radar": string;
+  "Date de mise-en-service": string;
+  Latitude: string;
+  Longitude: string;
+  VMA: string;
+}
 
 export default function HomeScreen() {
-  return (
-    <ParallaxScrollView
-      headerBackgroundColor={{ light: '#A1CEDC', dark: '#1D3D47' }}
-      headerImage={
-        <Image
-          source={require('@/assets/images/partial-react-logo.png')}
-          style={styles.reactLogo}
-        />
-      }>
-      <ThemedView style={styles.titleContainer}>
-        <ThemedText type="title">Welcome!</ThemedText>
-        <HelloWave />
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 1: Try it</ThemedText>
-        <ThemedText>
-          Edit <ThemedText type="defaultSemiBold">app/(tabs)/index.tsx</ThemedText> to see changes.
-          Press{' '}
-          <ThemedText type="defaultSemiBold">
-            {Platform.select({
-              ios: 'cmd + d',
-              android: 'cmd + m',
-              web: 'F12',
-            })}
-          </ThemedText>{' '}
-          to open developer tools.
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <Link href="/modal">
-          <Link.Trigger>
-            <ThemedText type="subtitle">Step 2: Explore</ThemedText>
-          </Link.Trigger>
-          <Link.Preview />
-          <Link.Menu>
-            <Link.MenuAction title="Action" icon="cube" onPress={() => alert('Action pressed')} />
-            <Link.MenuAction
-              title="Share"
-              icon="square.and.arrow.up"
-              onPress={() => alert('Share pressed')}
-            />
-            <Link.Menu title="More" icon="ellipsis">
-              <Link.MenuAction
-                title="Delete"
-                icon="trash"
-                destructive
-                onPress={() => alert('Delete pressed')}
-              />
-            </Link.Menu>
-          </Link.Menu>
-        </Link>
+  const [location, setLocation] = useState<LocationCoords | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [radars, setRadars] = useState<Radar[]>([]);
+  const [visibleRadars, setVisibleRadars] = useState<Radar[]>([]);
+  const [region, setRegion] = useState<Region | null>(null);
 
-        <ThemedText>
-          {`Tap the Explore tab to learn more about what's included in this starter app.`}
-        </ThemedText>
-      </ThemedView>
-      <ThemedView style={styles.stepContainer}>
-        <ThemedText type="subtitle">Step 3: Get a fresh start</ThemedText>
-        <ThemedText>
-          {`When you're ready, run `}
-          <ThemedText type="defaultSemiBold">npm run reset-project</ThemedText> to get a fresh{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> directory. This will move the current{' '}
-          <ThemedText type="defaultSemiBold">app</ThemedText> to{' '}
-          <ThemedText type="defaultSemiBold">app-example</ThemedText>.
-        </ThemedText>
-      </ThemedView>
-    </ParallaxScrollView>
+  const lastRegionRef = useRef<Region | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== "granted") {
+        setErrorMsg("Permission refusée pour accéder à la localisation");
+        return;
+      }
+
+      const loc = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      });
+
+      const userLocation = {
+        latitude: loc.coords.latitude,
+        longitude: loc.coords.longitude,
+      };
+
+      setLocation(userLocation);
+      setRegion({
+        ...userLocation,
+        latitudeDelta: 1,
+        longitudeDelta: 1,
+      });
+
+      try {
+        const response = await fetch("https://5275749c6697.ngrok-free.app/api/radars");
+        const data = await response.json();
+        setRadars(data);
+      } catch (err) {
+        console.error("Erreur API radars :", err);
+      }
+    })();
+  }, []);
+
+  const handleRegionChangeComplete = useCallback(
+    (newRegion: Region) => {
+      // éviter les recalculs inutiles
+      const last = lastRegionRef.current;
+      if (last) {
+        const movedEnough =
+          Math.abs(newRegion.latitude - last.latitude) > 0.001 ||
+          Math.abs(newRegion.longitude - last.longitude) > 0.001 ||
+          Math.abs(newRegion.latitudeDelta - last.latitudeDelta) > 0.001;
+        if (!movedEnough) return;
+      }
+
+      lastRegionRef.current = newRegion;
+      setRegion(newRegion);
+
+      // Seuil de zoom : on affiche les radars seulement si assez zoomé
+      const zoomThreshold = 0.7;
+      if (newRegion.latitudeDelta > zoomThreshold) {
+        setVisibleRadars([]);
+        return;
+      }
+
+      // Calcul de la zone visible (bounding box)
+      const latMin = newRegion.latitude - newRegion.latitudeDelta / 2;
+      const latMax = newRegion.latitude + newRegion.latitudeDelta / 2;
+      const lonMin = newRegion.longitude - newRegion.longitudeDelta / 2;
+      const lonMax = newRegion.longitude + newRegion.longitudeDelta / 2;
+
+      // Filtrage des radars visibles
+      const filtered = radars.filter((radar) => {
+        const lat = parseFloat(radar.Latitude);
+        const lon = parseFloat(radar.Longitude);
+        return lat >= latMin && lat <= latMax && lon >= lonMin && lon <= lonMax;
+      });
+
+      setVisibleRadars(filtered);
+    },
+    [radars]
+  );
+
+  if (errorMsg) {
+    return (
+      <View style={styles.center}>
+        <Text>{errorMsg}</Text>
+      </View>
+    );
+  }
+
+  if (!location || !region) {
+    return (
+      <View style={styles.center}>
+        <ActivityIndicator size="large" />
+        <Text>Chargement de la position...</Text>
+      </View>
+    );
+  }
+
+  return (
+    <MapView
+      style={styles.map}
+      initialRegion={region}
+      showsUserLocation
+      // followsUserLocation // 👈 tu peux le réactiver si tu veux que la carte suive ton GPS
+      onRegionChangeComplete={handleRegionChangeComplete}
+    >
+      {/* Marqueurs des radars visibles */}
+      {visibleRadars.map((radar) => (
+        <Marker
+          key={radar["Numero de radar"]}
+          coordinate={{
+            latitude: parseFloat(radar.Latitude),
+            longitude: parseFloat(radar.Longitude),
+          }}
+          title={`Radar ${radar["Numero de radar"]}`}
+          description={`Type : ${radar["Type de radar"]} | VMA : ${radar.VMA}`}
+        >
+          {/* Icône personnalisée du radar */}
+          <View style={styles.iconWrapper}>
+            <Image source={radarIcon} style={styles.radarIcon} />
+          </View>
+        </Marker>
+      ))}
+    </MapView>
   );
 }
 
 const styles = StyleSheet.create({
-  titleContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  map: {
+    flex: 1,
   },
-  stepContainer: {
-    gap: 8,
-    marginBottom: 8,
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
   },
-  reactLogo: {
-    height: 178,
-    width: 290,
-    bottom: 0,
-    left: 0,
-    position: 'absolute',
+  iconWrapper: {
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 4,
+    borderRadius: 20,
+  },
+  radarIcon: {
+    width: 40, // taille personnalisée de l’icône
+    height: 40,
+    resizeMode: "contain",
   },
 });
